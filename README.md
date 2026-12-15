@@ -10,7 +10,7 @@ In a fed-batch process, sensors log temperature, pH, dissolved oxygen, feed rate
 
 This project uses historical batches to learn which early process patterns lead to a failed batch, then scores live batches against that model. The score is decision support for the engineer. It does not replace release testing or the Quality sign-off.
 
-## How it fits together
+## Process
 
 ```mermaid
 flowchart TB
