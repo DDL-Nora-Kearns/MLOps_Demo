@@ -16,7 +16,7 @@ This project uses historical batches to learn which early process patterns lead 
 flowchart TB
     subgraph BUILD["1 · Build and retrain"]
         direction LR
-        DATA[("Historical batch data<br/>Domino Dataset snapshot")]
+        DATA[("Historical batch data<br/>NetApp Volume snapshot")]
         subgraph FLOW["Flow · each step runs as a Job"]
             direction LR
             PREP["prepare_data.py<br/>early-run features"]
@@ -68,57 +68,94 @@ flowchart TB
 ```
 .
 ├── README.md
-├── requirements.txt          # pinned package versions, mirrored in the Domino environment
-├── notebooks/
-│   └── 01_eda.ipynb          # exploration: process traces for passing vs failing batches
+├── requirements.txt          # minimum package versions, mirrored in the Domino environment
+├── data/
+│   └── generate_batches.py   # makes the synthetic batch data (see Data)
 ├── src/
-│   ├── prepare_data.py       # raw batch files -> one row per batch of early-run features
+│   ├── config.py             # where the data lives, modelling settings
+│   ├── features.py           # feature engineering, shared by training and the endpoint
+│   ├── prepare_data.py       # raw hourly batch data -> training feature table
 │   ├── train.py              # trains a model and logs everything to MLflow
-│   └── evaluate.py           # compares the new model with the current production version
+│   └── evaluate.py           # compares a new model with the production version (to come)
 ├── flows/
-│   └── batch_viability_flow.py   # prepare -> train -> evaluate pipeline
+│   └── batch_viability_flow.py   # prepare -> train -> evaluate pipeline (to come)
 ├── endpoint/
-│   └── predict.py            # the function the Model Endpoint calls
+│   └── predict.py            # the function the Model Endpoint calls (to come)
 └── app/
-    └── app.py                # Batch Risk Monitor (Streamlit)
+    └── app.py                # Batch Risk Monitor, Streamlit (to come)
 ```
 
 ## Data
 
-We use **IndPenSim**, a public simulation of a 100,000 L industrial penicillin fed-batch fermentation. It contains 100 batches with full process and Raman spectroscopy measurements. Batches 91 to 100 include process faults.
+The data is **synthetic**. `data/generate_batches.py` simulates a monoclonal antibody made in 14-day fed-batch runs across two sites and five bioreactors. Nothing here comes from a real plant. With the same seed it produces exactly the same data.
 
-- Source: Mendeley Data, https://data.mendeley.com/datasets/pdnjz7zz5x
-- Simulator and background: www.industrialpenicillinsimulation.com
-- References: Goldrick et al. (2015), *Journal of Biotechnology* 193:70–82; Goldrick et al. (2019), *Computers & Chemical Engineering* 130.
+It lands in S3 and is copied onto the `batch-viability-data` NetApp Volume, in this layout:
 
-Check the dataset's licence terms before using it outside internal work.
+```
+batch_viability/
+├── batch_records.csv        one row per batch: site, bioreactor, raw material lot, start date, status
+├── batch_outcomes.csv       one row per finished batch: final titer and viability, failed_qc, failure_reason
+├── historical_batches.csv   hourly process data for 300 finished batches (bulk historian export)
+└── B-2417/                  one folder per running batch (8 of them)
+    ├── B-2417_day01.csv     24 hourly rows per completed run day
+    └── ...
+```
 
-We only use the process variables. The Raman spectra make up most of the ~2.5 GB download and aren't needed here. The raw files and the prepared feature table both live in the project's Domino Dataset. Training always reads from a named snapshot, so any model can be traced back to the exact data it saw.
+Sensor readings (temperature, pH, dissolved oxygen, agitation, feed) are hourly. Lab measurements (viable cell density, viability, glucose, lactate, titer) come from one sample a day, so they only appear in the 08:00 row.
+
+About 1 in 5 historical batches failed QC. Failures were simulated from a few hidden causes plus noise: dissolved oxygen dips on days 3–4, slow cell growth, late feeds, pH drifting high, and one poor raw material lot (`LOT-118`).
+
+To make the data yourself, or move the running batches on by a day:
+
+```bash
+python data/generate_batches.py --out output          # writes output/batch_viability/
+python data/generate_batches.py --out output --add-day
+```
 
 ### Label and features
 
-- **Label:** a batch is `fail = 1` when its final penicillin concentration falls below the threshold set in `src/prepare_data.py`. We use a yield threshold rather than the 10 fault batches alone, so the model has enough failures to learn from.
-- **Features:** summaries of the first days of each run, such as mean, minimum and trend for dissolved oxygen, pH, temperature and substrate feed. Only data available at scoring time is used, so nothing from later in the run leaks into training.
+- **Label:** `failed_qc` from `batch_outcomes.csv`. Outcome columns are never used as features.
+- **Scoring days:** each historical batch becomes 14 training rows, one for how it looked at the end of each run day, built only from data recorded up to then. That's what lets the app show a batch's risk every day of the run. Train and test sets are split by batch, so no batch appears on both sides.
+- **Features** (all in `src/features.py`):
+  - Dissolved oxygen: mean, minimum, hours below 25%, and hours below 25% on days 3–4.
+  - pH: mean, maximum and trend per day. Temperature: mean and variability. Agitation: mean.
+  - Feeds: count, and total hours late against the 08:00 schedule.
+  - Latest lab results: cell density, viability, glucose, lactate and titer. Cell density growth rate, and drop in viability from its peak.
+  - Cell density and titer compared with a reference ("golden batch") profile for that run day.
+  - Raw material lot, one-hot encoded.
+
+The same `build_features()` function is used for training and for live scoring, so a batch is described identically in both.
 
 ## Getting started
 
-1. **Environment.** Use the project's Domino environment. It's built from a Domino standard base image, with the packages in `requirements.txt` added at pinned versions. If you change a package, update both so local runs and Jobs stay identical.
-2. **Workspace.** Start a JupyterLab or VS Code workspace on the project. A standard CPU hardware tier is plenty. `notebooks/01_eda.ipynb` is the best place to get a feel for the data.
-3. **Prepare the data.**
+1. **Environment.** Use the project's Domino environment: a Domino standard base image with the packages in `requirements.txt` added. If you change a package, update both so workspaces and Jobs stay identical.
+2. **Data.** Attach the `batch-viability-data` NetApp Volume when you start the workspace or Job. `src/config.py` finds it at `/mnt/netapp-volumes/batch-viability-data` (Git-based projects) or `/domino/netapp-volumes/batch-viability-data` (DFS projects). To point somewhere else, set `BATCH_DATA_DIR`.
+3. **Workspace.** Start a JupyterLab or VS Code workspace on the project. A standard CPU hardware tier is plenty.
+4. **Prepare the data.** This writes `processed/training_features.parquet` next to the raw data on the volume.
    ```bash
    python src/prepare_data.py
    ```
-4. **Train.** Run training as a Domino Job rather than from the notebook, so the run is recorded with its code commit, environment revision, hardware tier and data snapshot.
+5. **Train.** Run each model once, ideally as a Domino Job, so the run is recorded with its code commit, environment revision and hardware tier.
    ```bash
+   python src/train.py --model logreg          # baseline
+   python src/train.py --model random_forest
    python src/train.py --model xgboost
    ```
-   Other options: `--model logreg` (baseline) and `--model random_forest`.
+6. **Register the winner.** Rerun the best model with `--register` to add a new version of `batch-viability` to the Model Registry.
+   ```bash
+   python src/train.py --model xgboost --register
+   ```
 
 ## Experiment tracking
 
-`train.py` logs each run to MLflow: parameters, metrics (ROC AUC, recall on failed batches, precision), feature importances and the fitted model. Compare runs in the project's Experiments view.
+`train.py` logs each run to the experiment `batch-viability-<your username>`. It records:
+- **Parameters:** model settings, and the number of training and test batches.
+- **Metrics:** cross-validated ROC AUC on the training batches; ROC AUC, PR AUC, recall and precision on held-out batches; and ROC AUC by run day, with day 5 as the headline.
+- **Artifacts:** feature importances, a confusion matrix, and the fitted model with its input schema.
 
-We care most about **recall on failing batches**. Missing a bad batch costs far more than an extra review of a good one.
+Compare runs in the project's Experiments view.
+
+We care most about **recall on failing batches**: missing a bad batch costs far more than an extra review of a good one. Day 5 matters most because it's the last score before the day-6 decision point.
 
 ## Retraining and promotion
 
@@ -134,19 +171,14 @@ The endpoint always serves one approved version, and every score records which v
 
 ## Model endpoint
 
-`endpoint/predict.py` exposes `predict(batch)`, which takes one batch's early-run features and returns a failure risk and the main drivers behind it.
+`endpoint/predict.py` (to come) will expose `predict(batch)`. It reads a running batch's daily files, builds its features with `build_features()`, and returns a failure risk and the main drivers behind it.
 
 Example request:
 
 ```json
 {
   "data": {
-    "batch_id": "B-2417",
-    "do_mean_d1_4": 12.8,
-    "do_min_d1_4": 6.1,
-    "ph_mean_d1_4": 6.48,
-    "temp_mean_d1_4": 298.1,
-    "feed_rate_mean_d1_4": 8.2
+    "batch_id": "B-2417"
   }
 }
 ```
@@ -156,13 +188,12 @@ Example response:
 ```json
 {
   "batch_id": "B-2417",
-  "risk_of_failure": 0.82,
-  "model_version": "3",
-  "top_drivers": ["do_min_d1_4", "feed_rate_mean_d1_4", "ph_mean_d1_4"]
+  "as_of_day": 5,
+  "risk_of_failure": 0.93,
+  "model_version": "1",
+  "top_drivers": ["do_hours_below_25_d3_4", "feed_delay_hours", "do_min"]
 }
 ```
-
-The feature names above are examples. The exact list is whatever `prepare_data.py` produces, and the endpoint rejects requests with missing features.
 
 ## Batch Risk Monitor app
 
@@ -170,7 +201,7 @@ The feature names above are examples. The exact list is whatever `prepare_data.p
 
 ## Limitations
 
-- IndPenSim is simulated data. The pipeline carries over to real batch records, but the model, thresholds and features would need to be rebuilt and validated on them.
+- The data is synthetic, and its failure causes were designed in. The pipeline carries over to real batch records, but the features, model and thresholds would need to be rebuilt and validated on them.
 - The model is only as good as the process data behind it. A new raw material lot, equipment change or recipe change can shift the data, and the model should be re-evaluated before its scores are trusted.
 - Risk thresholds in the app (Watch, High risk) are set for demonstration and should be agreed with the process and Quality teams before real use.
 
