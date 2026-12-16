@@ -1,6 +1,6 @@
 """Feature engineering for batch viability.
 
-This is the single place features are calculated. Training (prepare_data.py)
+This is the single place features are calculated. Training (train.py)
 and live scoring (the model endpoint) both call build_features(), so a batch
 is described the same way in both. If you change a feature, retrain.
 

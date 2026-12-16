@@ -1,49 +1,36 @@
-"""Paths and settings shared by every step.
+"""Where the data lives, and modelling settings.
 
-The batch data lives on a Domino NetApp Volume. Domino mounts it at
-/mnt/netapp-volumes/<volume> in Git-based projects and at
-/domino/netapp-volumes/<volume> in DFS projects. We check both, and
-BATCH_DATA_DIR overrides everything (handy for running locally).
+Historical data sits on the Domino NetApp Volume `Historical_Batch_Viability`,
+mounted in workspaces and Jobs at /mnt/netapp-volumes/Historical_Batch_Viability.
+Attach that volume when you start the workspace or Job.
+
+Environment variables override the defaults, which is handy for running locally:
+    BATCH_HISTORICAL_DIR   folder with historical_batches.csv, batch_records.csv, batch_outcomes.csv
+    BATCH_RECENT_DIR       folder with per-day files for newer batches (B-xxxx/B-xxxx_dayNN.csv)
 """
 
 import os
 from pathlib import Path
 
-VOLUME_NAME = os.environ.get("BATCH_VOLUME_NAME", "batch-viability-data")
-DATA_FOLDER = "batch_viability"  # the folder copied from S3
+HISTORICAL_DIR = Path(os.environ.get("BATCH_HISTORICAL_DIR",
+                                     "/mnt/netapp-volumes/Historical_Batch_Viability"))
+RECENT_DIR = os.environ.get("BATCH_RECENT_DIR")  # optional
 
-_CANDIDATES = [
-    Path("/mnt/netapp-volumes") / VOLUME_NAME / DATA_FOLDER,
-    Path("/domino/netapp-volumes") / VOLUME_NAME / DATA_FOLDER,
-    Path("output") / DATA_FOLDER,  # local run of data/generate_batches.py
-]
-
-
-def data_dir() -> Path:
-    """Folder holding batch_records.csv, batch_outcomes.csv, historical_batches.csv and the live batch folders."""
-    override = os.environ.get("BATCH_DATA_DIR")
-    if override:
-        return Path(override)
-    for path in _CANDIDATES:
-        if (path / "batch_records.csv").exists():
-            return path
-    raise FileNotFoundError(
-        "Couldn't find the batch data. Attach the NetApp Volume "
-        f"'{VOLUME_NAME}' to this workspace or job, or set BATCH_DATA_DIR. Looked in: "
-        + ", ".join(str(p) for p in _CANDIDATES)
-    )
-
-
-def features_dir() -> Path:
-    """Where prepared feature tables are written: next to the raw data, in processed/."""
-    override = os.environ.get("BATCH_FEATURES_DIR")
-    path = Path(override) if override else data_dir().parent / "processed"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
+HISTORICAL_FILE = "historical_batches.csv"
+RECORDS_FILE = "batch_records.csv"
+OUTCOMES_FILE = "batch_outcomes.csv"
 
 # Modelling settings
-SCORING_DAYS = list(range(1, 15))   # train on snapshots of each batch as of every run day
+SCORING_DAYS = list(range(1, 15))   # each batch is learned from as it looked at the end of every run day
 TEST_FRACTION = 0.25                # share of batches held out for the final test
 RANDOM_STATE = 42
 REGISTERED_MODEL_NAME = "batch-viability"
+
+
+def require(path: Path) -> Path:
+    if not path.exists():
+        raise FileNotFoundError(
+            f"{path} not found. Is the NetApp Volume attached to this workspace or Job? "
+            "You can also point at another folder with BATCH_HISTORICAL_DIR."
+        )
+    return path

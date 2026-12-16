@@ -19,13 +19,12 @@ flowchart TB
         DATA[("Historical batch data<br/>NetApp Volume snapshot")]
         subgraph FLOW["Flow · each step runs as a Job"]
             direction LR
-            PREP["prepare_data.py<br/>early-run features"]
-            TRAIN["train.py<br/>fit the model"]
+            TRAIN["train.py<br/>gather batches · features · fit"]
             EVAL["evaluate.py<br/>compare with production"]
-            PREP --> TRAIN --> EVAL
+            TRAIN --> EVAL
         end
         MLF["MLflow experiment<br/>params · metrics · model"]
-        DATA --> PREP
+        DATA --> TRAIN
         TRAIN -. logs runs .-> MLF
     end
 
@@ -53,7 +52,7 @@ flowchart TB
     classDef deliver fill:#E7F6EE,stroke:#2E9D5B,stroke-width:2px,color:#14152B
 
     class DATA data
-    class PREP,TRAIN,EVAL step
+    class TRAIN,EVAL step
     class MLF track
     class REG,QA govern
     class API,APP deliver
@@ -74,11 +73,10 @@ flowchart TB
 ├── src/
 │   ├── config.py             # where the data lives, modelling settings
 │   ├── features.py           # feature engineering, shared by training and the endpoint
-│   ├── prepare_data.py       # raw hourly batch data -> training feature table
-│   ├── train.py              # trains a model and logs everything to MLflow
+│   ├── train.py              # gathers batches with known outcomes, trains, logs to MLflow
 │   └── evaluate.py           # compares a new model with the production version (to come)
 ├── flows/
-│   └── batch_viability_flow.py   # prepare -> train -> evaluate pipeline (to come)
+│   └── batch_viability_flow.py   # train -> evaluate pipeline (to come)
 ├── endpoint/
 │   └── predict.py            # the function the Model Endpoint calls (to come)
 └── app/
@@ -89,7 +87,7 @@ flowchart TB
 
 The data is **synthetic**. `data/generate_batches.py` simulates a monoclonal antibody made in 14-day fed-batch runs across two sites and five bioreactors. Nothing here comes from a real plant. With the same seed it produces exactly the same data.
 
-It lands in S3 and is copied onto the `batch-viability-data` NetApp Volume, in this layout:
+It lands in S3 and is copied onto NetApp Volumes. The historical files live on the `Historical_Batch_Viability` volume. The generator writes this layout:
 
 ```
 batch_viability/
@@ -126,24 +124,33 @@ python data/generate_batches.py --out output --add-day
 
 The same `build_features()` function is used for training and for live scoring, so a batch is described identically in both.
 
+### First training and retraining
+
+There is one training script for both. Each run gathers every batch with a known QC outcome, builds features and trains from scratch:
+
+- **First training:** the 300 batches in `historical_batches.csv`.
+- **Retraining:** the same, plus newer batches from their per-day files (`--recent-dir`) that have since finished and have a row in `batch_outcomes.csv`.
+
+Using the same code both times means a retrained model can be compared fairly with the one in production. Each run logs how many historical and recent batches it used and a fingerprint of the training data, and is tagged `initial` or `retrain`.
+
 ## Getting started
 
 1. **Environment.** Use the project's Domino environment: a Domino standard base image with the packages in `requirements.txt` added. If you change a package, update both so workspaces and Jobs stay identical.
-2. **Data.** Attach the `batch-viability-data` NetApp Volume when you start the workspace or Job. `src/config.py` finds it at `/mnt/netapp-volumes/batch-viability-data` (Git-based projects) or `/domino/netapp-volumes/batch-viability-data` (DFS projects). To point somewhere else, set `BATCH_DATA_DIR`.
-3. **Workspace.** Start a JupyterLab or VS Code workspace on the project. A standard CPU hardware tier is plenty.
-4. **Prepare the data.** This writes `processed/training_features.parquet` next to the raw data on the volume.
-   ```bash
-   python src/prepare_data.py
-   ```
-5. **Train.** Run each model once, ideally as a Domino Job, so the run is recorded with its code commit, environment revision and hardware tier.
+2. **Data.** Attach the `Historical_Batch_Viability` NetApp Volume when you start the workspace or Job. `train.py` reads `historical_batches.csv`, `batch_records.csv` and `batch_outcomes.csv` from `/mnt/netapp-volumes/Historical_Batch_Viability`. To read from somewhere else, set `BATCH_HISTORICAL_DIR`.
+3. **Explore in a workspace.** Start a JupyterLab or VS Code workspace on the project. A standard CPU hardware tier is plenty.
+4. **Train as a Job.** In Jobs, click Run, attach the volume, and use one of these as the command. Run each once so you can compare them in Experiments.
    ```bash
    python src/train.py --model logreg          # baseline
    python src/train.py --model random_forest
    python src/train.py --model xgboost
    ```
-6. **Register the winner.** Rerun the best model with `--register` to add a new version of `batch-viability` to the Model Registry.
+5. **Register the winner.** Rerun the best model with `--register` to add a new version of `batch-viability` to the Model Registry.
    ```bash
    python src/train.py --model xgboost --register
+   ```
+6. **Retrain later.** Add newer batches with `--recent-dir` (or set `BATCH_RECENT_DIR`):
+   ```bash
+   python src/train.py --model xgboost --recent-dir /mnt/netapp-volumes/<recent-batches-volume>
    ```
 
 ## Experiment tracking

@@ -1,15 +1,24 @@
-"""Train a batch viability model and log it to Domino's experiment tracking (MLflow).
+"""Train the batch viability model and log it to Domino experiment tracking (MLflow).
 
-    python src/train.py --model logreg
-    python src/train.py --model random_forest
+One script covers both the first training and every retraining. It gathers every
+batch whose QC outcome is known, builds features, trains, evaluates on held-out
+batches, and logs the run.
+
+    # First training: historical batches only
     python src/train.py --model xgboost
-    python src/train.py --model xgboost --register      # also register it in the Model Registry
 
-Batches are split into train and test sets by batch, never by row, so no batch
-appears on both sides. Run prepare_data.py first.
+    # Retraining: historical batches plus newer batches that have since finished
+    python src/train.py --model xgboost --recent-dir /mnt/netapp-volumes/<recent-volume>
+
+    # Register the model in the Model Registry
+    python src/train.py --model xgboost --register
+
+Models: logreg (baseline), random_forest, xgboost. Run as a Domino Job with the
+Historical_Batch_Viability NetApp Volume attached.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -34,6 +43,47 @@ import config  # noqa: E402
 import features  # noqa: E402
 
 
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+
+def load_training_data(recent_dir=None):
+    """Hourly process data for every batch with a known outcome, plus records and outcomes."""
+    hist_dir = config.HISTORICAL_DIR
+    process = features.clean(pd.read_csv(config.require(hist_dir / config.HISTORICAL_FILE)))
+    records = pd.read_csv(config.require(hist_dir / config.RECORDS_FILE))
+    outcomes = pd.read_csv(config.require(hist_dir / config.OUTCOMES_FILE))
+    sources = {"historical_batches": int(process["batch_id"].nunique()), "recent_batches": 0}
+
+    if recent_dir:
+        recent = features.load_live(Path(recent_dir))
+        if not recent.empty:
+            # Only batches that have finished and have a QC outcome, and aren't already in the archive
+            done = set(outcomes["batch_id"]) - set(process["batch_id"])
+            recent = recent[recent["batch_id"].isin(done)]
+            sources["recent_batches"] = int(recent["batch_id"].nunique())
+            process = pd.concat([process, recent], ignore_index=True)
+
+    process = process[process["batch_id"].isin(outcomes["batch_id"])]
+    return process, records, outcomes.set_index("batch_id"), sources
+
+
+def build_training_table(process, records, outcomes):
+    """One row per batch per scoring day, with the label."""
+    tables = [features.build_features(process, records, as_of_day=day) for day in config.SCORING_DAYS]
+    table = pd.concat(tables).join(outcomes[["failed_qc"]], how="inner")
+    return table.reset_index()
+
+
+def fingerprint(df: pd.DataFrame) -> str:
+    """Short hash of the training data, so a run can be tied to exactly what it saw."""
+    return hashlib.sha256(pd.util.hash_pandas_object(df, index=False).values.tobytes()).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
 def make_model(name: str, args) -> Pipeline:
     if name == "logreg":
         clf = LogisticRegression(C=args.C, class_weight="balanced", max_iter=5000)
@@ -54,10 +104,7 @@ def make_model(name: str, args) -> Pipeline:
 
 def feature_importance(pipe: Pipeline) -> pd.Series:
     model = pipe.named_steps["model"]
-    if hasattr(model, "feature_importances_"):
-        values = model.feature_importances_
-    else:
-        values = np.abs(model.coef_[0])
+    values = model.feature_importances_ if hasattr(model, "feature_importances_") else np.abs(model.coef_[0])
     return pd.Series(values, index=features.FEATURE_COLUMNS).sort_values(ascending=False)
 
 
@@ -67,9 +114,15 @@ def experiment_name() -> str:
     return os.environ.get("MLFLOW_EXPERIMENT", f"batch-viability-{user}")
 
 
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
 def main():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", choices=["logreg", "random_forest", "xgboost"], default="xgboost")
+    p.add_argument("--recent-dir", default=config.RECENT_DIR,
+                   help="folder of per-day files for newer batches; finished ones with an outcome are added")
     p.add_argument("--n-estimators", type=int, default=300)
     p.add_argument("--max-depth", type=int, default=None)
     p.add_argument("--learning-rate", type=float, default=0.05)
@@ -78,12 +131,16 @@ def main():
     p.add_argument("--register", action="store_true", help="register the model in the Model Registry")
     args = p.parse_args()
 
-    table = pd.read_parquet(config.features_dir() / "training_features.parquet")
+    # 1. Data
+    process, records, outcomes, sources = load_training_data(args.recent_dir)
+    table = build_training_table(process, records, outcomes)
     X = table[features.FEATURE_COLUMNS]
     y = table["failed_qc"].astype(int)
     groups = table["batch_id"]
+    print(f"Training data: {sources['historical_batches']} historical + {sources['recent_batches']} recent batches, "
+          f"{len(table)} rows, failure rate {outcomes.loc[groups.unique(), 'failed_qc'].mean():.2f}")
 
-    # Hold out ~25% of batches, keeping the failure rate similar on both sides
+    # 2. Hold out ~25% of batches (never split a batch), keeping the failure rate similar
     split = StratifiedGroupKFold(n_splits=round(1 / config.TEST_FRACTION), shuffle=True,
                                  random_state=config.RANDOM_STATE)
     train_idx, test_idx = next(split.split(X, y, groups))
@@ -94,24 +151,27 @@ def main():
     with mlflow.start_run(run_name=args.model):
         mlflow.log_params({k: v for k, v in vars(args).items() if k != "register"})
         mlflow.log_params({
+            "historical_batches": sources["historical_batches"],
+            "recent_batches": sources["recent_batches"],
             "train_batches": int(g_train.nunique()),
             "test_batches": int(groups.iloc[test_idx].nunique()),
-            "scoring_days": f"{config.SCORING_DAYS[0]}-{config.SCORING_DAYS[-1]}",
-            "data_dir": str(config.data_dir()),
+            "data_dir": str(config.HISTORICAL_DIR),
+            "data_fingerprint": fingerprint(table),
         })
         mlflow.set_tags({
             "domino_project": os.environ.get("DOMINO_PROJECT_NAME", "local"),
             "domino_run_id": os.environ.get("DOMINO_RUN_ID", "local"),
-            "git_commit": os.environ.get("DOMINO_GIT_COMMIT", os.environ.get("GIT_COMMIT", "unknown")),
+            "training_type": "retrain" if sources["recent_batches"] else "initial",
         })
 
-        # Cross-validated AUC on the training batches (grouped by batch)
-        cv_pred = cross_val_predict(make_model(args.model, args), X_train, y_train,
-                                    groups=g_train, cv=StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=config.RANDOM_STATE),
-                                    method="predict_proba")[:, 1]
+        # 3. Cross-validated AUC on the training batches
+        cv_pred = cross_val_predict(
+            make_model(args.model, args), X_train, y_train, groups=g_train,
+            cv=StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=config.RANDOM_STATE),
+            method="predict_proba")[:, 1]
         mlflow.log_metric("cv_roc_auc", roc_auc_score(y_train, cv_pred))
 
-        # Final model on all training batches, scored on held-out batches
+        # 4. Fit on all training batches, score the held-out batches
         pipe = make_model(args.model, args).fit(X_train, y_train)
         risk = pipe.predict_proba(X_test)[:, 1]
         pred = (risk >= args.threshold).astype(int)
@@ -121,8 +181,8 @@ def main():
             "test_recall_failed": recall_score(y_test, pred, zero_division=0),
             "test_precision_failed": precision_score(y_test, pred, zero_division=0),
         }
-        # How well it separates batches on each scoring day (day 5 is the headline:
-        # the last score before the day-6 decision point)
+        # How well it separates batches on each run day; day 5 is the headline
+        # (the last score before the day-6 decision point)
         for day in sorted(X_test["as_of_day"].unique()):
             mask = (X_test["as_of_day"] == day).values
             if y_test[mask].nunique() == 2:
@@ -132,8 +192,9 @@ def main():
                     metrics["test_roc_auc_day5"] = auc
         mlflow.log_metrics(metrics)
 
+        # 5. Evaluation artifacts
+        imp = feature_importance(pipe)
         with tempfile.TemporaryDirectory() as tmp:
-            imp = feature_importance(pipe)
             imp.rename("importance").to_csv(Path(tmp) / "feature_importance.csv")
             tn, fp, fn, tp = confusion_matrix(y_test, pred, labels=[0, 1]).ravel()
             (Path(tmp) / "confusion_matrix.json").write_text(json.dumps(
@@ -141,15 +202,13 @@ def main():
                  "false_negative": int(fn), "true_positive": int(tp)}, indent=2))
             mlflow.log_artifacts(tmp, artifact_path="evaluation")
 
-        signature = infer_signature(X_train, pipe.predict_proba(X_train)[:, 1])
+        # 6. The model itself (returns risk, not a 0/1 label)
         mlflow.sklearn.log_model(
             pipe, "model",
-            signature=signature,
+            signature=infer_signature(X_train, pipe.predict_proba(X_train)[:, 1]),
             input_example=X_train.head(3),
             registered_model_name=config.REGISTERED_MODEL_NAME if args.register else None,
-            # Classic pickle format: loads in older and newer MLflow alike
-            serialization_format="cloudpickle",
-            # The endpoint needs risk (a probability), not a 0/1 label
+            serialization_format="cloudpickle",   # loads in older and newer MLflow alike
             pyfunc_predict_fn="predict_proba",
         )
 
