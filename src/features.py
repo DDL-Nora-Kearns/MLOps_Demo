@@ -57,8 +57,10 @@ def load_live(data_dir: Path) -> pd.DataFrame:
     return clean(pd.concat((pd.read_csv(f) for f in files), ignore_index=True))
 
 
-def load_records(data_dir: Path) -> pd.DataFrame:
-    return pd.read_csv(Path(data_dir) / "batch_records.csv")
+def load_records(data_dir: Path, filename: str = "batch_records.csv") -> pd.DataFrame:
+    """Batch details (site, bioreactor, raw material lot). Live batches: batch_records.csv;
+    historical batches: historical_batch_records.csv."""
+    return pd.read_csv(Path(data_dir) / filename)
 
 
 def load_outcomes(data_dir: Path) -> pd.DataFrame:

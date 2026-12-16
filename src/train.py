@@ -48,21 +48,34 @@ import features  # noqa: E402
 # ---------------------------------------------------------------------------
 
 def load_training_data(recent_dir=None):
-    """Hourly process data for every batch with a known outcome, plus records and outcomes."""
+    """Hourly process data for every batch with a known outcome, plus records and outcomes.
+
+    Historical and recent batches are read from their own files and only combined
+    here, in memory, for training. The files themselves stay separate.
+    """
     hist_dir = config.HISTORICAL_DIR
     process = features.clean(pd.read_csv(config.require(hist_dir / config.HISTORICAL_FILE)))
-    records = pd.read_csv(config.require(hist_dir / config.RECORDS_FILE))
+    records = pd.read_csv(config.require(hist_dir / config.HISTORICAL_RECORDS_FILE))
     outcomes = pd.read_csv(config.require(hist_dir / config.OUTCOMES_FILE))
     sources = {"historical_batches": int(process["batch_id"].nunique()), "recent_batches": 0}
 
     if recent_dir:
-        recent = features.load_live(Path(recent_dir))
-        if not recent.empty:
-            # Only batches that have finished and have a QC outcome, and aren't already in the archive
-            done = set(outcomes["batch_id"]) - set(process["batch_id"])
+        recent_dir = Path(recent_dir)
+        recent_outcomes_file = recent_dir / config.OUTCOMES_FILE
+        recent = features.load_live(recent_dir)
+        if recent_outcomes_file.exists() and not recent.empty:
+            recent_outcomes = pd.read_csv(recent_outcomes_file)
+            recent_records = pd.read_csv(config.require(recent_dir / config.RECENT_RECORDS_FILE))
+            # Only recent batches that have finished and have a QC outcome
+            done = set(recent_outcomes["batch_id"]) - set(process["batch_id"])
             recent = recent[recent["batch_id"].isin(done)]
             sources["recent_batches"] = int(recent["batch_id"].nunique())
             process = pd.concat([process, recent], ignore_index=True)
+            records = pd.concat([records, recent_records], ignore_index=True)
+            outcomes = pd.concat([outcomes, recent_outcomes[recent_outcomes["batch_id"].isin(done)]],
+                                 ignore_index=True)
+        else:
+            print(f"No finished recent batches with outcomes in {recent_dir}; training on history only.")
 
     process = process[process["batch_id"].isin(outcomes["batch_id"])]
     return process, records, outcomes.set_index("batch_id"), sources

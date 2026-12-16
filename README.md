@@ -87,16 +87,19 @@ flowchart TB
 
 The data is **synthetic**. `data/generate_batches.py` simulates a monoclonal antibody made in 14-day fed-batch runs across two sites and five bioreactors. Nothing here comes from a real plant. With the same seed it produces exactly the same data.
 
-It lands in S3 and is copied onto NetApp Volumes. The historical files live on the `Historical_Batch_Viability` volume. The generator writes this layout:
+It lands in S3 and is copied onto NetApp Volumes. Historical and live data are kept in separate files and folders, and only combined in memory when a model is trained:
 
 ```
 batch_viability/
-├── batch_records.csv        one row per batch: site, bioreactor, raw material lot, start date, status
-├── batch_outcomes.csv       one row per finished batch: final titer and viability, failed_qc, failure_reason
-├── historical_batches.csv   hourly process data for 300 finished batches (bulk historian export)
-└── B-2417/                  one folder per running batch (8 of them)
-    ├── B-2417_day01.csv     24 hourly rows per completed run day
-    └── ...
+├── historical/                         -> Historical_Batch_Viability NetApp Volume
+│   ├── historical_batches.csv          hourly process data for 300 finished batches (bulk historian export)
+│   ├── historical_batch_records.csv    one row per historical batch: site, bioreactor, raw material lot, start date
+│   └── batch_outcomes.csv              one row per historical batch: final titer and viability, failed_qc, failure_reason
+└── live/                               running batches (8 of them)
+    ├── batch_records.csv               one row per running batch: site, bioreactor, raw material lot, start date
+    └── B-2417/                         one folder per running batch
+        ├── B-2417_day01.csv            24 hourly rows per completed run day
+        └── ...
 ```
 
 Sensor readings (temperature, pH, dissolved oxygen, agitation, feed) are hourly. Lab measurements (viable cell density, viability, glucose, lactate, titer) come from one sample a day, so they only appear in the 08:00 row.
@@ -106,7 +109,7 @@ About 1 in 5 historical batches failed QC. Failures were simulated from a few hi
 To make the data yourself, or move the running batches on by a day:
 
 ```bash
-python data/generate_batches.py --out output          # writes output/batch_viability/
+python data/generate_batches.py --out output          # writes output/batch_viability/historical and /live
 python data/generate_batches.py --out output --add-day
 ```
 
@@ -129,14 +132,14 @@ The same `build_features()` function is used for training and for live scoring, 
 There is one training script for both. Each run gathers every batch with a known QC outcome, builds features and trains from scratch:
 
 - **First training:** the 300 batches in `historical_batches.csv`.
-- **Retraining:** the same, plus newer batches from their per-day files (`--recent-dir`) that have since finished and have a row in `batch_outcomes.csv`.
+- **Retraining:** the same, plus newer batches from the live folder (`--recent-dir`) that have since finished. Their details come from that folder's `batch_records.csv`, and their QC results from a `batch_outcomes.csv` in the same folder, so history and newer batches never share a file.
 
 Using the same code both times means a retrained model can be compared fairly with the one in production. Each run logs how many historical and recent batches it used and a fingerprint of the training data, and is tagged `initial` or `retrain`.
 
 ## Getting started
 
 1. **Environment.** Use the project's Domino environment: a Domino standard base image with the packages in `requirements.txt` added. If you change a package, update both so workspaces and Jobs stay identical.
-2. **Data.** Attach the `Historical_Batch_Viability` NetApp Volume when you start the workspace or Job. `train.py` reads `historical_batches.csv`, `batch_records.csv` and `batch_outcomes.csv` from `/mnt/netapp-volumes/Historical_Batch_Viability`. To read from somewhere else, set `BATCH_HISTORICAL_DIR`.
+2. **Data.** Attach the `Historical_Batch_Viability` NetApp Volume when you start the workspace or Job. `train.py` reads `historical_batches.csv`, `historical_batch_records.csv` and `batch_outcomes.csv` from `/mnt/netapp-volumes/Historical_Batch_Viability`. To read from somewhere else, set `BATCH_HISTORICAL_DIR`.
 3. **Explore in a workspace.** Start a JupyterLab or VS Code workspace on the project. A standard CPU hardware tier is plenty.
 4. **Train as a Job.** In Jobs, click Run, attach the volume, and use one of these as the command. Run each once so you can compare them in Experiments.
    ```bash

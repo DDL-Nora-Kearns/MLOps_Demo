@@ -5,8 +5,9 @@ mounted in workspaces and Jobs at /mnt/netapp-volumes/Historical_Batch_Viability
 Attach that volume when you start the workspace or Job.
 
 Environment variables override the defaults, which is handy for running locally:
-    BATCH_HISTORICAL_DIR   folder with historical_batches.csv, batch_records.csv, batch_outcomes.csv
-    BATCH_RECENT_DIR       folder with per-day files for newer batches (B-xxxx/B-xxxx_dayNN.csv)
+    BATCH_HISTORICAL_DIR   folder with historical_batches.csv, historical_batch_records.csv, batch_outcomes.csv
+    BATCH_RECENT_DIR       folder with newer batches: batch_records.csv, per-day files (B-xxxx/B-xxxx_dayNN.csv)
+                           and, once batches finish, their own batch_outcomes.csv
 """
 
 import os
@@ -17,8 +18,9 @@ HISTORICAL_DIR = Path(os.environ.get("BATCH_HISTORICAL_DIR",
 RECENT_DIR = os.environ.get("BATCH_RECENT_DIR")  # optional
 
 HISTORICAL_FILE = "historical_batches.csv"
-RECORDS_FILE = "batch_records.csv"
-OUTCOMES_FILE = "batch_outcomes.csv"
+HISTORICAL_RECORDS_FILE = "historical_batch_records.csv"
+OUTCOMES_FILE = "batch_outcomes.csv"          # same name in both folders, each holding its own batches
+RECENT_RECORDS_FILE = "batch_records.csv"
 
 # Modelling settings
 SCORING_DAYS = list(range(1, 15))   # each batch is learned from as it looked at the end of every run day

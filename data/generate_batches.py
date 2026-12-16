@@ -6,12 +6,15 @@ lab system would export for a monoclonal antibody made in 14-day fed-batch runs.
 Output layout (ready to upload to S3 as-is):
 
     batch_viability/
-    ├── batch_records.csv        one row per batch (historical and live): site, bioreactor, lot, start date, status
-    ├── batch_outcomes.csv       one row per finished historical batch: final titer, pass/fail, failure reason
-    ├── historical_batches.csv   hourly process data for every historical batch (bulk historian export)
-    └── B-2417/                  one folder per live batch, one file per completed run day
-        ├── B-2417_day01.csv     24 hourly rows
-        └── ...
+    ├── historical/                         -> Historical_Batch_Viability NetApp Volume
+    │   ├── historical_batches.csv          hourly process data for every historical batch (bulk historian export)
+    │   ├── historical_batch_records.csv    one row per historical batch: site, bioreactor, lot, start date
+    │   └── batch_outcomes.csv              one row per historical batch: final titer, pass/fail, failure reason
+    └── live/                               running batches, kept separate from history
+        ├── batch_records.csv               one row per running batch: site, bioreactor, lot, start date
+        └── B-2417/                         one folder per running batch, one file per completed run day
+            ├── B-2417_day01.csv            24 hourly rows
+            └── ...
 
 Usage:
     python data/generate_batches.py                 # build everything from scratch
@@ -76,7 +79,7 @@ def draw_factors(rng):
         "feed_delay_h": int(rng.choice([1, 2, 3, 4])) if rng.random() < 0.15 else 0,
         "feed_delay_day": int(rng.integers(3, 7)),
         "ph_drift": rng.uniform(0.02, 0.045) if rng.random() < 0.12 else 0.0,
-        "lot": None,  # set from the lot drawn in batch_records
+        "lot": None,  # set from the lot drawn in the batch record
     }
     return f
 
@@ -208,9 +211,11 @@ def build(out, n_historical, seed):
     root = Path(out) / "batch_viability"
     if root.exists():
         shutil.rmtree(root)
-    root.mkdir(parents=True)
+    hist_dir, live_dir = root / "historical", root / "live"
+    hist_dir.mkdir(parents=True)
+    live_dir.mkdir(parents=True)
 
-    records, outcomes, history = [], [], []
+    hist_records, live_records, outcomes, history = [], [], [], []
     site_reactors = [(s, r) for s, rs in SITES.items() for r in rs]
 
     # Historical batches: B-(2408 - n) ... B-2407, started every ~3 days up to Dec 1
@@ -229,8 +234,8 @@ def build(out, n_historical, seed):
         failed, reason = draw_outcome(f, brng)
         df = simulate_batch(batch_id, start, f, brng)
         history.append(df)
-        records.append({"batch_id": batch_id, "product": PRODUCT, "site": site, "bioreactor_id": reactor,
-                        "raw_material_lot": lot, "start_date": start.date().isoformat(), "status": "complete"})
+        hist_records.append({"batch_id": batch_id, "product": PRODUCT, "site": site, "bioreactor_id": reactor,
+                             "raw_material_lot": lot, "start_date": start.date().isoformat(), "status": "complete"})
         outcomes.append({"batch_id": batch_id,
                          "final_titer_g_l": float(df["titer_g_l"].dropna().iloc[-1]),
                          "final_viability_pct": float(df["viability_pct"].dropna().iloc[-1]),
@@ -243,14 +248,15 @@ def build(out, n_historical, seed):
         f["lot"] = f["lot"] or LOTS[-1]
         site, reactor = site_reactors[int(brng.integers(len(site_reactors)))]
         start = TODAY - timedelta(days=current_day)
-        records.append({"batch_id": batch_id, "product": PRODUCT, "site": site, "bioreactor_id": reactor,
-                        "raw_material_lot": f["lot"], "start_date": start.date().isoformat(), "status": "running"})
+        live_records.append({"batch_id": batch_id, "product": PRODUCT, "site": site, "bioreactor_id": reactor,
+                             "raw_material_lot": f["lot"], "start_date": start.date().isoformat(), "status": "running"})
         df = simulate_batch(batch_id, start, f, brng)
-        write_live_days(root, batch_id, df, current_day)
+        write_live_days(live_dir, batch_id, df, current_day)
 
-    pd.DataFrame(records).to_csv(root / "batch_records.csv", index=False)
-    pd.DataFrame(outcomes).to_csv(root / "batch_outcomes.csv", index=False)
-    pd.concat(history).to_csv(root / "historical_batches.csv", index=False)
+    pd.DataFrame(hist_records).to_csv(hist_dir / "historical_batch_records.csv", index=False)
+    pd.DataFrame(outcomes).to_csv(hist_dir / "batch_outcomes.csv", index=False)
+    pd.concat(history).to_csv(hist_dir / "historical_batches.csv", index=False)
+    pd.DataFrame(live_records).to_csv(live_dir / "batch_records.csv", index=False)
     return root
 
 
@@ -263,7 +269,7 @@ def write_live_days(root, batch_id, df, up_to_day, from_day=1):
 
 def add_day(out, seed):
     """Advance every running batch by one run day (writes one new file each)."""
-    root = Path(out) / "batch_viability"
+    root = Path(out) / "batch_viability" / "live"
     records = pd.read_csv(root / "batch_records.csv")
     factors_by_id = {b: f for b, _, f in LIVE_BATCHES}
     added = []
