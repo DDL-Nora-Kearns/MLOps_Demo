@@ -9,7 +9,7 @@ Output layout (ready to upload to S3 as-is):
     ├── historical/                         -> Historical_Batch_Viability NetApp Volume
     │   ├── historical_batches.csv          hourly process data for every historical batch (bulk historian export)
     │   ├── historical_batch_records.csv    one row per historical batch: site, bioreactor, lot, start date
-    │   └── batch_outcomes.csv              one row per historical batch: final titer, pass/fail, failure reason
+    │   └── historical_batch_outcomes.csv   one row per historical batch: final titer, pass/fail, failure reason
     └── live/                               running batches, kept separate from history
         ├── batch_records.csv               one row per running batch: site, bioreactor, lot, start date
         └── B-2417/                         one folder per running batch, one file per completed run day
@@ -254,7 +254,7 @@ def build(out, n_historical, seed):
         write_live_days(live_dir, batch_id, df, current_day)
 
     pd.DataFrame(hist_records).to_csv(hist_dir / "historical_batch_records.csv", index=False)
-    pd.DataFrame(outcomes).to_csv(hist_dir / "batch_outcomes.csv", index=False)
+    pd.DataFrame(outcomes).to_csv(hist_dir / "historical_batch_outcomes.csv", index=False)
     pd.concat(history).to_csv(hist_dir / "historical_batches.csv", index=False)
     pd.DataFrame(live_records).to_csv(live_dir / "batch_records.csv", index=False)
     return root

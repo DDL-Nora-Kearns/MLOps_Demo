@@ -56,12 +56,13 @@ def load_training_data(recent_dir=None):
     hist_dir = config.HISTORICAL_DIR
     process = features.clean(pd.read_csv(config.require(hist_dir / config.HISTORICAL_FILE)))
     records = pd.read_csv(config.require(hist_dir / config.HISTORICAL_RECORDS_FILE))
-    outcomes = pd.read_csv(config.require(hist_dir / config.OUTCOMES_FILE))
+    outcomes = pd.read_csv(config.require(hist_dir / config.HISTORICAL_OUTCOMES_FILE))
+    check_consistent(process, records, outcomes)
     sources = {"historical_batches": int(process["batch_id"].nunique()), "recent_batches": 0}
 
     if recent_dir:
         recent_dir = Path(recent_dir)
-        recent_outcomes_file = recent_dir / config.OUTCOMES_FILE
+        recent_outcomes_file = recent_dir / config.RECENT_OUTCOMES_FILE
         recent = features.load_live(recent_dir)
         if recent_outcomes_file.exists() and not recent.empty:
             recent_outcomes = pd.read_csv(recent_outcomes_file)
@@ -79,6 +80,20 @@ def load_training_data(recent_dir=None):
 
     process = process[process["batch_id"].isin(outcomes["batch_id"])]
     return process, records, outcomes.set_index("batch_id"), sources
+
+
+def check_consistent(process, records, outcomes):
+    """Stop early if the three historical files don't describe the same batches
+    (for example, one of them is from an older export)."""
+    ids = {
+        config.HISTORICAL_FILE: set(process["batch_id"]),
+        config.HISTORICAL_RECORDS_FILE: set(records["batch_id"]),
+        config.HISTORICAL_OUTCOMES_FILE: set(outcomes["batch_id"]),
+    }
+    if len({frozenset(v) for v in ids.values()}) > 1:
+        detail = "; ".join(f"{name}: {len(v)} batches ({min(v)} to {max(v)})" for name, v in ids.items())
+        raise ValueError("The historical files don't cover the same batches. "
+                         f"Re-upload all three from the same export. {detail}")
 
 
 def build_training_table(process, records, outcomes):
