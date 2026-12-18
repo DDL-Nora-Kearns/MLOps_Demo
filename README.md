@@ -78,7 +78,8 @@ flowchart TB
 ├── flows/
 │   └── batch_viability_flow.py   # train -> evaluate pipeline (to come)
 ├── endpoint/
-│   └── predict.py            # the function the Model Endpoint calls (to come)
+│   ├── predict.py            # the function the Model Endpoint calls
+│   └── example_request*.json # sample requests for testing the endpoint
 └── app/
     └── app.py                # Batch Risk Monitor, Streamlit (to come)
 ```
@@ -184,29 +185,40 @@ The endpoint always serves one approved version, and every score records which v
 
 ## Model endpoint
 
-`endpoint/predict.py` (to come) will expose `predict(batch)`. It reads a running batch's daily files, builds its features with `build_features()`, and returns a failure risk and the main drivers behind it.
+`endpoint/predict.py` is the scoring function behind the Domino endpoint (file `endpoint/predict.py`, function `predict`). When the endpoint starts, it loads the registered model `batch-viability` from the Model Registry. Set `MODEL_VERSION` on the endpoint to pin the version Quality approved. Each request builds features with the same `build_features()` used in training, so a batch is described identically in both.
 
-Example request:
+Send a running batch's hourly readings (see `endpoint/example_request.json`):
 
 ```json
-{
-  "data": {
-    "batch_id": "B-2417"
-  }
-}
+{"data": {"batch_id": "B-2417", "raw_material_lot": "LOT-121",
+          "readings": {"run_day": [1, 1, ...], "hour": [0, 1, ...], "dissolved_oxygen_pct": [40.1, 39.6, ...], ...}}}
 ```
 
-Example response:
+Or, if the endpoint can see the live batch folder (`BATCH_LIVE_DIR`), just the batch ID:
+
+```json
+{"data": {"batch_id": "B-2417"}}
+```
+
+Response:
 
 ```json
 {
   "batch_id": "B-2417",
   "as_of_day": 5,
-  "risk_of_failure": 0.93,
-  "model_version": "1",
-  "top_drivers": ["do_hours_below_25_d3_4", "feed_delay_hours", "do_min"]
+  "risk_of_failure": 0.974,
+  "status": "High risk",
+  "top_drivers": [
+    {"feature": "feed_delay_hours", "label": "Hours of feed delay (higher than usual)", "value": 2.0, "contribution": 1.528},
+    {"feature": "do_mean", "label": "Average dissolved oxygen (lower than usual)", "value": 36.044, "contribution": 1.16},
+    ...
+  ],
+  "model_name": "batch-viability",
+  "model_version": "1"
 }
 ```
+
+Status bands: **High risk** at 60% and above, **Watch** from 30%, **On track** below that. Drivers are the features pushing this batch's risk up the most, compared with the training batches.
 
 ## Batch Risk Monitor app
 
