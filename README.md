@@ -76,6 +76,8 @@ flowchart TB
 │   ├── config.py             # where the data lives, modelling settings
 │   ├── features.py           # feature engineering, shared by training and the endpoint
 │   ├── train.py              # gathers batches with known outcomes, trains, logs to MLflow
+│   ├── scoring.py            # scoring logic shared by the endpoint and the daily Job
+│   ├── score_batches.py      # daily Job: scores every running batch, appends to risk_scores.csv
 │   └── evaluate.py           # compares a new model with the production version (to come)
 ├── flows/
 │   └── batch_viability_flow.py   # train -> evaluate pipeline (to come)
@@ -202,6 +204,28 @@ The Flow in `flows/batch_viability_flow.py` runs prepare, train and evaluate on 
 3. Only then is the endpoint moved to the new version.
 
 The endpoint always serves one approved version, and every score records which version produced it.
+
+## Daily scoring
+
+`src/score_batches.py` runs as a scheduled Domino Job every day after the simulator, with the `Live_Batch_Viability` volume attached read-write. It loads the approved model from the Model Registry once, scores every running batch as of its latest completed run day, and appends the results to `risk_scores.csv` on the live volume:
+
+| Column | Meaning |
+|---|---|
+| `scored_at` | When the score was made (US Pacific time) |
+| `batch_id`, `as_of_day` | Which batch, and the run day it was scored on |
+| `risk_of_failure`, `status` | Risk of failing QC, and High risk / Watch / On track |
+| `top_drivers` | The main reasons behind the score |
+| `raw_material_lot` | The batch's raw material lot |
+| `model_name`, `model_version` | Exactly which registered model produced the score |
+
+```bash
+python src/score_batches.py                       # uses MODEL_VERSION, or the latest version
+python src/score_batches.py --model-version 3     # pin the approved version
+```
+
+A batch is scored once per run day and model version, so reruns don't duplicate rows. Keeping every day's score gives the app each batch's risk trend, plus an audit trail of which model scored what.
+
+Batch scoring (this Job) and on-demand scoring (the endpoint) both use `src/scoring.py`, so a batch gets the same risk, status and drivers either way.
 
 ## Model endpoint
 
