@@ -70,6 +70,8 @@ flowchart TB
 ├── requirements.txt          # minimum package versions, mirrored in the Domino environment
 ├── data/
 │   └── generate_batches.py   # makes the synthetic batch data (see Data)
+├── simulator/
+│   └── simulate_day.py       # daily Job that writes new live batch data
 ├── src/
 │   ├── config.py             # where the data lives, modelling settings
 │   ├── features.py           # feature engineering, shared by training and the endpoint
@@ -113,6 +115,24 @@ To make the data yourself, or move the running batches on by a day:
 python data/generate_batches.py --out output          # writes output/batch_viability/historical and /live
 python data/generate_batches.py --out output --add-day
 ```
+
+### Live data: the daily simulator
+
+`simulator/simulate_day.py` plays the role of the plant's data historian. It runs once a day as a scheduled Domino Job and writes to the `Live_Batch_Viability` NetApp Volume (`/mnt/netapp-volumes/Live_Batch_Viability/Antibody_B`). Each run:
+
+- writes the hourly file for every run day that has finished since the last run, continuing each batch's own history;
+- when a batch completes day 14, adds its QC result to `batch_outcomes.csv` and marks it complete in `batch_records.csv`;
+- starts a new batch in the freed bioreactor, so 8 batches are always running.
+
+It works from the plant clock (US Pacific time) and only adds what's missing, so a rerun or a missed day is harmless. Finished batches stay in the folder, and are what retraining picks up with `--recent-dir /mnt/netapp-volumes/Live_Batch_Viability/Antibody_B`.
+
+```bash
+python simulator/simulate_day.py                      # bring live batches up to date
+python simulator/simulate_day.py --dry-run            # show what would be written
+python simulator/simulate_day.py --now "2026-12-25 12:00" --live-dir output/batch_viability/live   # test locally
+```
+
+In production, this Job would be replaced by the plant's own systems feeding the volume.
 
 ### Label and features
 
