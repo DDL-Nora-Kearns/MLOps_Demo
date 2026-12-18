@@ -20,7 +20,33 @@ import pandas as pd
 import requests
 import streamlit as st
 
-LIVE_DIR = Path(os.environ.get("BATCH_LIVE_DIR", "/mnt/netapp-volumes/Live_Batch_Viability/Antibody_B"))
+VOLUME, SUBFOLDER = "Live_Batch_Viability", "Antibody_B"
+MOUNT_ROOTS = ["/mnt/netapp-volumes", "/domino/netapp-volumes", "/mnt/data", "/domino/datasets", "/mnt"]
+
+
+def find_live_dir() -> Path:
+    """Where the live volume is mounted. Domino mounts NetApp Volumes at /mnt/netapp-volumes in
+    Git-based projects and /domino/netapp-volumes in DFS projects; BATCH_LIVE_DIR overrides."""
+    if os.environ.get("BATCH_LIVE_DIR"):
+        return Path(os.environ["BATCH_LIVE_DIR"])
+    for root in MOUNT_ROOTS:
+        for candidate in (Path(root) / VOLUME / SUBFOLDER, Path(root) / VOLUME):
+            if (candidate / "batch_records.csv").exists():
+                return candidate
+    return Path(MOUNT_ROOTS[0]) / VOLUME / SUBFOLDER
+
+
+def mounted_folders() -> list:
+    """What this App can see, to help diagnose a missing volume."""
+    seen = []
+    for root in MOUNT_ROOTS[:-1]:
+        p = Path(root)
+        if p.is_dir():
+            seen += [str(c) for c in sorted(p.iterdir())[:20]]
+    return seen
+
+
+LIVE_DIR = find_live_dir()
 ENDPOINT_URL = os.environ.get("ENDPOINT_URL")
 ENDPOINT_TOKEN = os.environ.get("ENDPOINT_TOKEN")
 HIGH_RISK, WATCH = 0.60, 0.30
@@ -78,7 +104,11 @@ st.markdown(f'<span class="muted">mAb-01 · {LIVE_DIR.name} · Predicted chance 
             unsafe_allow_html=True)
 
 if records is None:
-    st.error(f"Can't find {LIVE_DIR / 'batch_records.csv'}. Attach the Live_Batch_Viability volume to this App.")
+    st.error(f"Can't find batch_records.csv for {VOLUME}/{SUBFOLDER}. Attach the {VOLUME} "
+             "NetApp Volume to this App, or set BATCH_LIVE_DIR to the folder that holds it.")
+    seen = mounted_folders()
+    st.markdown("**Folders this App can see:**")
+    st.code("\n".join(seen) if seen else "None of /mnt/netapp-volumes, /domino/netapp-volumes, /mnt/data, /domino/datasets exist.")
     st.stop()
 if scores is None or scores.empty:
     st.info("No scores yet. They appear after the daily scoring Job (src/score_batches.py) has run.")
