@@ -159,8 +159,11 @@ Using the same code both times means a retrained model can be compared fairly wi
 ## Experiment tracking
 
 `train.py` logs each run to the experiment `batch-viability-<your username>`. It records:
-- **Parameters:** model settings, and the number of training and test batches.
-- **Metrics:** cross-validated ROC AUC on the training batches; ROC AUC, PR AUC, recall and precision on held-out batches; and ROC AUC by run day, with day 5 as the headline.
+- **Parameters:** the model type, the risk threshold, and only the settings that model uses (`C` for logistic regression; trees, depth and learning rate for the tree models).
+- **Metrics on held-out batches** (`test_` prefix): ROC AUC, PR AUC, recall, precision and F1 on failed batches, accuracy, and Brier score (how well calibrated the risk is).
+- **The same metrics on day 5 only** (`day5_` prefix), the last score before the day-6 decision point.
+- **Cross-validated ROC AUC** on the training batches (`cv_roc_auc`).
+- **ROC AUC and recall by run day** (`roc_auc_by_day`, `recall_failed_by_day`), which show as line charts of how early the model catches a bad batch.
 - **Artifacts:** feature importances, a confusion matrix, and the fitted model with its input schema.
 
 Compare runs in the project's Experiments view.

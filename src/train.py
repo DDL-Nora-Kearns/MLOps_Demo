@@ -18,7 +18,6 @@ Historical_Batch_Viability NetApp Volume attached.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import sys
@@ -32,8 +31,8 @@ import pandas as pd
 from mlflow.models import infer_signature
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (average_precision_score, confusion_matrix, precision_score,
-                             recall_score, roc_auc_score)
+from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss,
+                             confusion_matrix, f1_score, precision_score, recall_score, roc_auc_score)
 from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -103,11 +102,6 @@ def build_training_table(process, records, outcomes):
     return table.reset_index()
 
 
-def fingerprint(df: pd.DataFrame) -> str:
-    """Short hash of the training data, so a run can be tied to exactly what it saw."""
-    return hashlib.sha256(pd.util.hash_pandas_object(df, index=False).values.tobytes()).hexdigest()[:12]
-
-
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
@@ -128,6 +122,31 @@ def make_model(name: str, args) -> Pipeline:
                             eval_metric="logloss", random_state=config.RANDOM_STATE)
         return Pipeline([("model", clf)])
     raise ValueError(f"Unknown model: {name}")
+
+
+def model_params(args) -> dict:
+    """Only the settings the chosen model actually uses."""
+    if args.model == "logreg":
+        return {"C": args.C}
+    if args.model == "random_forest":
+        return {"n_estimators": args.n_estimators, "max_depth": args.max_depth or "none"}
+    return {"n_estimators": args.n_estimators, "max_depth": args.max_depth or 3,
+            "learning_rate": args.learning_rate}
+
+
+def classification_metrics(y_true, risk, threshold, prefix=""):
+    """How well the model separates failing from passing batches."""
+    pred = (risk >= threshold).astype(int)
+    m = {
+        "roc_auc": roc_auc_score(y_true, risk),
+        "pr_auc": average_precision_score(y_true, risk),
+        "recall_failed": recall_score(y_true, pred, zero_division=0),
+        "precision_failed": precision_score(y_true, pred, zero_division=0),
+        "f1_failed": f1_score(y_true, pred, zero_division=0),
+        "accuracy": accuracy_score(y_true, pred),
+        "brier_score": brier_score_loss(y_true, risk),
+    }
+    return {f"{prefix}{k}": float(v) for k, v in m.items()}
 
 
 def feature_importance(pipe: Pipeline) -> pd.Series:
@@ -177,15 +196,7 @@ def main():
 
     mlflow.set_experiment(experiment_name())
     with mlflow.start_run(run_name=args.model):
-        mlflow.log_params({k: v for k, v in vars(args).items() if k != "register"})
-        mlflow.log_params({
-            "historical_batches": sources["historical_batches"],
-            "recent_batches": sources["recent_batches"],
-            "train_batches": int(g_train.nunique()),
-            "test_batches": int(groups.iloc[test_idx].nunique()),
-            "data_dir": str(config.HISTORICAL_DIR),
-            "data_fingerprint": fingerprint(table),
-        })
+        mlflow.log_params({"model": args.model, "threshold": args.threshold, **model_params(args)})
         mlflow.set_tags({
             "domino_project": os.environ.get("DOMINO_PROJECT_NAME", "local"),
             "domino_run_id": os.environ.get("DOMINO_RUN_ID", "local"),
@@ -197,28 +208,26 @@ def main():
             make_model(args.model, args), X_train, y_train, groups=g_train,
             cv=StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=config.RANDOM_STATE),
             method="predict_proba")[:, 1]
-        mlflow.log_metric("cv_roc_auc", roc_auc_score(y_train, cv_pred))
+        cv_auc = roc_auc_score(y_train, cv_pred)
 
         # 4. Fit on all training batches, score the held-out batches
         pipe = make_model(args.model, args).fit(X_train, y_train)
         risk = pipe.predict_proba(X_test)[:, 1]
         pred = (risk >= args.threshold).astype(int)
-        metrics = {
-            "test_roc_auc": roc_auc_score(y_test, risk),
-            "test_pr_auc": average_precision_score(y_test, risk),
-            "test_recall_failed": recall_score(y_test, pred, zero_division=0),
-            "test_precision_failed": precision_score(y_test, pred, zero_division=0),
-        }
-        # How well it separates batches on each run day; day 5 is the headline
-        # (the last score before the day-6 decision point)
+        metrics = {"cv_roc_auc": cv_auc, **classification_metrics(y_test, risk, args.threshold, prefix="test_")}
+
+        # Day 5 is the headline: the last score before the day-6 decision point
+        day5 = (X_test["as_of_day"] == 5).values
+        metrics.update(classification_metrics(y_test[day5], risk[day5], args.threshold, prefix="day5_"))
+        mlflow.log_metrics(metrics)
+
+        # How well it separates batches on each run day (a line chart in the run's metrics)
         for day in sorted(X_test["as_of_day"].unique()):
             mask = (X_test["as_of_day"] == day).values
             if y_test[mask].nunique() == 2:
-                auc = roc_auc_score(y_test[mask], risk[mask])
-                mlflow.log_metric("test_roc_auc_by_day", auc, step=int(day))
-                if day == 5:
-                    metrics["test_roc_auc_day5"] = auc
-        mlflow.log_metrics(metrics)
+                mlflow.log_metric("roc_auc_by_day", roc_auc_score(y_test[mask], risk[mask]), step=int(day))
+                mlflow.log_metric("recall_failed_by_day",
+                                  recall_score(y_test[mask], pred[mask], zero_division=0), step=int(day))
 
         # 5. Evaluation artifacts
         imp = feature_importance(pipe)
@@ -241,8 +250,10 @@ def main():
         )
 
         print(f"Experiment: {experiment_name()}")
-        for k, v in metrics.items():
-            print(f"  {k}: {v:.3f}")
+        for k in ["cv_roc_auc", "test_roc_auc", "test_recall_failed", "test_precision_failed",
+                  "day5_roc_auc", "day5_recall_failed"]:
+            if k in metrics:
+                print(f"  {k}: {metrics[k]:.3f}")
         print("Top drivers:", ", ".join(imp.head(5).index))
         if args.register:
             print(f"Registered a new version of '{config.REGISTERED_MODEL_NAME}'")
