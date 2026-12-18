@@ -84,8 +84,9 @@ flowchart TB
 ├── endpoint/
 │   ├── predict.py            # the function the Model Endpoint calls
 │   └── example_request*.json # sample requests for testing the endpoint
-└── app/
-    └── app.py                # Batch Risk Monitor, Streamlit (to come)
+├── app/
+│   └── app.py                # Batch Risk Monitor, Streamlit
+└── app.sh                    # starts the App in Domino
 ```
 
 ## Data
@@ -266,7 +267,18 @@ Status bands: **High risk** at 60% and above, **Watch** from 30%, **On track** b
 
 ## Batch Risk Monitor app
 
-`app/app.py` is a Streamlit app for manufacturing engineers. It lists the batches running now with their risk score and status (On track, Watch, High risk), and shows the score's history and main drivers for a selected batch. It calls the model endpoint. It doesn't load the model itself, so the app always shows the approved production version.
+`app/app.py` is a Streamlit app for manufacturing engineers, published as a Domino App (`app.sh` starts it on port 8888). It reads what the daily Jobs write to the live volume, and refreshes every minute or on **Refresh data**:
+
+- **Summary:** batches running, how many are High risk or Watch, and how many are awaiting their first score.
+- **Running batches:** each batch's latest risk, status, run day, top driver and bioreactor, riskiest first.
+- **Selected batch:** its risk by run day against the 60% alert line, what's driving the score, and which model version scored it.
+- **Recently finished batches:** what the model predicted on day 5 against the actual QC result.
+
+Attach the `Live_Batch_Viability` volume to the App (read-only is enough). To add a **Re-score now** button that calls the model endpoint for the selected batch, set `ENDPOINT_URL` and `ENDPOINT_TOKEN` on the App.
+
+```bash
+BATCH_LIVE_DIR=output/batch_viability/live streamlit run app/app.py    # run locally
+```
 
 ## Limitations
 
