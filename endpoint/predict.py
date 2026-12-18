@@ -23,7 +23,7 @@ Two ways to call it:
 
 Response:
     {"batch_id": "B-2417", "as_of_day": 5, "risk_of_failure": 0.93, "status": "High risk",
-     "top_drivers": [...], "model_name": "batch-viability", "model_version": "1"}
+     "top_drivers": [...], "model_name": "AbA-Batch-Viability-LogReg", "model_version": "1"}
 """
 
 import os

@@ -13,7 +13,7 @@ import pandas as pd
 
 import features
 
-MODEL_NAME = os.environ.get("MODEL_NAME", "batch-viability")
+MODEL_NAME = os.environ.get("MODEL_NAME", "AbA-Batch-Viability-LogReg")
 MODEL_VERSION = os.environ.get("MODEL_VERSION", "latest")
 
 # Status bands shown in the Batch Risk Monitor app

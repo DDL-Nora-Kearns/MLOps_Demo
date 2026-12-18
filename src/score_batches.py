@@ -59,6 +59,8 @@ def write_csv(df: pd.DataFrame, path: Path):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--live-dir", default=DEFAULT_LIVE_DIR)
+    p.add_argument("--model-name", default=scoring.MODEL_NAME,
+                   help="registered model name (default: MODEL_NAME, else %(default)s)")
     p.add_argument("--model-version", default=scoring.MODEL_VERSION,
                    help="registered version to use, e.g. 3 (default: MODEL_VERSION, else the latest)")
     args = p.parse_args()
@@ -67,8 +69,8 @@ def main():
     if not (live_dir / "batch_records.csv").exists():
         sys.exit(f"{live_dir}/batch_records.csv not found. Is the Live_Batch_Viability volume attached?")
 
-    model, version = scoring.load_model(scoring.MODEL_NAME, args.model_version)
-    print(f"Scoring with {scoring.MODEL_NAME} version {version}")
+    model, version = scoring.load_model(args.model_name, args.model_version)
+    print(f"Scoring with {args.model_name} version {version}")
 
     scores_path = live_dir / SCORES_FILE
     existing = pd.read_csv(scores_path, dtype={"model_version": str}) if scores_path.exists() \
@@ -92,7 +94,7 @@ def main():
             "risk_of_failure": r["risk_of_failure"], "status": r["status"],
             "top_drivers": "; ".join(d["label"] for d in r["top_drivers"]),
             "raw_material_lot": rec["raw_material_lot"],
-            "model_name": scoring.MODEL_NAME, "model_version": version,
+            "model_name": args.model_name, "model_version": version,
         })
         print(f"  {batch_id} day {r['as_of_day']:>2}: {r['risk_of_failure']:.0%}  {r['status']}")
 

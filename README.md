@@ -170,7 +170,7 @@ Using the same code both times means a retrained model can be compared fairly wi
    python src/train.py --model random_forest
    python src/train.py --model xgboost
    ```
-5. **Register the winner.** Rerun the best model with `--register` to add a new version of `batch-viability` to the Model Registry.
+5. **Register the winner.** Rerun the best model with `--register` to add a new version of `AbA-Batch-Viability-LogReg` to the Model Registry.
    ```bash
    python src/train.py --model xgboost --register
    ```
@@ -229,7 +229,7 @@ Batch scoring (this Job) and on-demand scoring (the endpoint) both use `src/scor
 
 ## Model endpoint
 
-`endpoint/predict.py` is the scoring function behind the Domino endpoint (file `endpoint/predict.py`, function `predict`). When the endpoint starts, it loads the registered model `batch-viability` from the Model Registry. Set `MODEL_VERSION` on the endpoint to pin the version Quality approved. Each request builds features with the same `build_features()` used in training, so a batch is described identically in both.
+`endpoint/predict.py` is the scoring function behind the Domino endpoint (file `endpoint/predict.py`, function `predict`). When the endpoint starts, it loads the registered model `AbA-Batch-Viability-LogReg` from the Model Registry. Set `MODEL_VERSION` on the endpoint to pin the version Quality approved. Each request builds features with the same `build_features()` used in training, so a batch is described identically in both.
 
 Send a running batch's hourly readings (see `endpoint/example_request.json`):
 
@@ -257,7 +257,7 @@ Response:
     {"feature": "do_mean", "label": "Average dissolved oxygen (lower than usual)", "value": 36.044, "contribution": 1.16},
     ...
   ],
-  "model_name": "batch-viability",
+  "model_name": "AbA-Batch-Viability-LogReg",
   "model_version": "1"
 }
 ```

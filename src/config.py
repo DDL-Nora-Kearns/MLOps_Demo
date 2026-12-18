@@ -27,7 +27,7 @@ RECENT_OUTCOMES_FILE = "batch_outcomes.csv"
 SCORING_DAYS = list(range(1, 15))   # each batch is learned from as it looked at the end of every run day
 TEST_FRACTION = 0.25                # share of batches held out for the final test
 RANDOM_STATE = 42
-REGISTERED_MODEL_NAME = "batch-viability"
+REGISTERED_MODEL_NAME = "AbA-Batch-Viability-LogReg"   # name in the Model Registry
 
 
 def require(path: Path) -> Path:
