@@ -13,6 +13,7 @@ the model endpoint for a fresh score of the selected batch.
 """
 
 import os
+import sys
 from pathlib import Path
 
 import altair as alt
@@ -46,7 +47,25 @@ def mounted_folders() -> list:
     return seen
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from features import GOLDEN_TITER, GOLDEN_VCD, LOW_DO_THRESHOLD  # noqa: E402
+
 LIVE_DIR = find_live_dir()
+SAMPLE_HOUR = 8  # daily lab sample time
+
+# Process plots: column, title, kind, typical healthy range (band) or golden curve
+PROCESS_PLOTS = [
+    ("temperature_c", "Temperature (°C)", "sensor", (36.7, 37.1)),
+    ("ph", "pH", "sensor", (6.95, 7.05)),
+    ("dissolved_oxygen_pct", "Dissolved oxygen (% air sat.)", "sensor", (36.0, 44.0)),
+    ("viable_cell_density_e6_ml", "Viable cell density (10⁶ cells/mL)", "lab", GOLDEN_VCD),
+    ("viability_pct", "Viability (%)", "lab", None),
+    ("titer_g_l", "Titer (g/L)", "lab", GOLDEN_TITER),
+    ("glucose_g_l", "Glucose (g/L)", "lab", None),
+    ("lactate_g_l", "Lactate (g/L)", "lab", None),
+    ("agitation_rpm", "Agitation (rpm)", "sensor", None),
+]
+PURPLE, REF = "#5B32D6", "#8E8AA8"
 ENDPOINT_URL = os.environ.get("ENDPOINT_URL")
 ENDPOINT_TOKEN = os.environ.get("ENDPOINT_TOKEN")
 HIGH_RISK, WATCH = 0.60, 0.30
@@ -74,6 +93,40 @@ def load(live_dir: str):
     records = pd.read_csv(d / "batch_records.csv") if (d / "batch_records.csv").exists() else None
     outcomes = pd.read_csv(d / "batch_outcomes.csv") if (d / "batch_outcomes.csv").exists() else pd.DataFrame()
     return scores, records, outcomes
+
+
+@st.cache_data(ttl=60)
+def load_readings(live_dir: str, batch_id: str) -> pd.DataFrame:
+    files = sorted((Path(live_dir) / batch_id).glob(f"{batch_id}_day*.csv"))
+    if not files:
+        return pd.DataFrame()
+    df = pd.concat((pd.read_csv(f) for f in files), ignore_index=True)
+    df["elapsed_days"] = (df["run_day"] - 1) + df["hour"] / 24  # 0 = start of day 1
+    return df
+
+
+def process_chart(readings: pd.DataFrame, col: str, title: str, kind: str, ref, max_day: int):
+    """One process variable over the run, against its typical range or the golden batch."""
+    x = alt.X("elapsed_days:Q", title="Run day", scale=alt.Scale(domain=[0, 14]),
+              axis=alt.Axis(values=list(range(0, 14, 2)), labelExpr="datum.value + 1"))
+    data = readings[["elapsed_days", "run_day", "hour", col]].dropna()
+    layers = []
+    if isinstance(ref, tuple):
+        layers.append(alt.Chart(pd.DataFrame({"lo": [ref[0]], "hi": [ref[1]]})).mark_rect(
+            color=REF, opacity=0.15).encode(y="lo:Q", y2="hi:Q"))
+    elif isinstance(ref, dict):
+        gold = pd.DataFrame({"elapsed_days": [d - 1 + SAMPLE_HOUR / 24 for d in ref], "golden": list(ref.values())})
+        layers.append(alt.Chart(gold).mark_line(color=REF, strokeDash=[4, 4]).encode(x=x, y="golden:Q"))
+    if col == "dissolved_oxygen_pct":
+        layers.append(alt.Chart(pd.DataFrame({"y": [LOW_DO_THRESHOLD]})).mark_rule(
+            color="#B23A0B", strokeDash=[5, 5]).encode(y="y:Q"))
+    mark = alt.Chart(data).mark_line(color=PURPLE, strokeWidth=1.2, point=kind == "lab")
+    y_zero = col in ("viable_cell_density_e6_ml", "titer_g_l", "glucose_g_l", "lactate_g_l")
+    layers.append(mark.encode(
+        x=x, y=alt.Y(f"{col}:Q", title=None, scale=alt.Scale(zero=y_zero)),
+        tooltip=[alt.Tooltip("run_day:Q", title="Run day"), alt.Tooltip("hour:Q", title="Hour"),
+                 alt.Tooltip(f"{col}:Q", title=title)]))
+    return alt.layer(*layers).properties(title=title, height=170)
 
 
 def latest_per_batch(scores: pd.DataFrame) -> pd.DataFrame:
@@ -218,6 +271,24 @@ with detail_col:
                 f"- **Scored:** {row['scored_at']} PT by the daily scoring Job\n"
                 f"- **Data:** hourly sensor readings and daily lab samples, run days 1–{row['as_of_day']}\n"
                 f"- **Same code** as the model endpoint (`src/scoring.py`)")
+
+# ---------------------------------------------------------------------------
+# Process data for the selected batch
+# ---------------------------------------------------------------------------
+
+if not live.empty:
+    readings = load_readings(str(LIVE_DIR), batch_id)
+    if not readings.empty:
+        st.write("")
+        st.subheader(f"Process data · {batch_id}")
+        st.caption("Hourly sensor readings and daily lab samples so far. Grey band: typical range for a "
+                   "healthy run. Grey dashed line: golden batch. Red dashed line: low dissolved oxygen alarm.")
+        max_day = int(readings["run_day"].max())
+        cols = st.columns(3)
+        for i, (col, title, kind, ref) in enumerate(PROCESS_PLOTS):
+            if col in readings and readings[col].notna().any():
+                cols[i % 3].altair_chart(process_chart(readings, col, title, kind, ref, max_day),
+                                         use_container_width=True)
 
 # ---------------------------------------------------------------------------
 # Recently finished: what the model said vs. what happened

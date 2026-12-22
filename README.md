@@ -272,6 +272,7 @@ Status bands: **High risk** at 60% and above, **Watch** from 30%, **On track** b
 - **Summary:** batches running, how many are High risk or Watch, and how many are awaiting their first score.
 - **Running batches:** each batch's latest risk, status, run day, top driver and bioreactor, riskiest first.
 - **Selected batch:** its risk by run day against the 60% alert line, what's driving the score, and which model version scored it.
+- **Process data:** the selected batch's temperature, pH, dissolved oxygen, cell density, viability, titer, glucose, lactate and agitation over the run, against the typical healthy range or the golden batch.
 - **Recently finished batches:** what the model predicted on day 5 against the actual QC result.
 
 Attach the `Live_Batch_Viability` volume to the App (read-only is enough). To add a **Re-score now** button that calls the model endpoint for the selected batch, set `ENDPOINT_URL` and `ENDPOINT_TOKEN` on the App.

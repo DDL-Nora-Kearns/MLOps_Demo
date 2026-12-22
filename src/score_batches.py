@@ -7,7 +7,8 @@ Live_Batch_Viability NetApp Volume attached read-write:
     python src/score_batches.py --model-version 3     # pin the approved version
 
 The model is loaded once from the Model Registry, then every running batch is
-scored as of its latest completed run day, using the same code as the endpoint
+scored as of each completed run day that doesn't have a score yet (normally just
+the newest day; on the first run, or after a new model version, every day so far), using the same code as the endpoint
 (src/scoring.py). Results are appended to risk_scores.csv on the live volume,
 which the Batch Risk Monitor app reads:
 
@@ -84,23 +85,28 @@ def main():
         readings = batch_readings(live_dir, batch_id)
         if readings.empty:
             continue
-        day = int(readings["run_day"].max())
-        if (batch_id, day, version) in done:
-            skipped += 1
-            continue
-        r = scoring.score_batch(model, batch_id, readings, rec["raw_material_lot"])
-        new_rows.append({
-            "scored_at": scored_at, "batch_id": batch_id, "as_of_day": r["as_of_day"],
-            "risk_of_failure": r["risk_of_failure"], "status": r["status"],
-            "top_drivers": "; ".join(d["label"] for d in r["top_drivers"]),
-            "raw_material_lot": rec["raw_material_lot"],
-            "model_name": args.model_name, "model_version": version,
-        })
-        print(f"  {batch_id} day {r['as_of_day']:>2}: {r['risk_of_failure']:.0%}  {r['status']}")
+        latest_day = int(readings["run_day"].max())
+        # Score every completed day not yet scored by this model version, not just the latest.
+        # Each day uses only the readings up to the end of that day, exactly what was known then,
+        # so a batch that started before scoring began still gets its full risk trend.
+        for day in range(1, latest_day + 1):
+            if (batch_id, day, version) in done:
+                skipped += 1
+                continue
+            r = scoring.score_batch(model, batch_id, readings[readings["run_day"] <= day],
+                                    rec["raw_material_lot"])
+            new_rows.append({
+                "scored_at": scored_at, "batch_id": batch_id, "as_of_day": r["as_of_day"],
+                "risk_of_failure": r["risk_of_failure"], "status": r["status"],
+                "top_drivers": "; ".join(d["label"] for d in r["top_drivers"]),
+                "raw_material_lot": rec["raw_material_lot"],
+                "model_name": args.model_name, "model_version": version,
+            })
+            print(f"  {batch_id} day {r['as_of_day']:>2}: {r['risk_of_failure']:.0%}  {r['status']}")
 
     if new_rows:
         write_csv(pd.concat([existing, pd.DataFrame(new_rows)], ignore_index=True)[COLUMNS], scores_path)
-    print(f"Scored {len(new_rows)} batches, {skipped} already scored today. Log: {scores_path}")
+    print(f"Wrote {len(new_rows)} new scores ({skipped} batch-days already scored). Log: {scores_path}")
 
 
 if __name__ == "__main__":
