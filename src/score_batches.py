@@ -5,6 +5,7 @@ Live_Batch_Viability NetApp Volume attached read-write:
 
     python src/score_batches.py
     python src/score_batches.py --model-version 3     # pin the approved version
+    python src/score_batches.py --include-finished    # one-off catch-up, incl. batches that finished
 
 The model is loaded once from the Model Registry, then every running batch is
 scored as of each completed run day that doesn't have a score yet (normally just
@@ -40,9 +41,10 @@ COLUMNS = ["scored_at", "batch_id", "as_of_day", "risk_of_failure", "status", "t
 PLANT_TZ = ZoneInfo("America/Los_Angeles")
 
 
-def running_batches(live_dir: Path) -> pd.DataFrame:
+def batches_to_score(live_dir: Path, include_finished: bool) -> pd.DataFrame:
     records = pd.read_csv(live_dir / "batch_records.csv")
-    return records[records["status"] == "running"]
+    keep = ["running", "complete"] if include_finished else ["running"]
+    return records[records["status"].isin(keep)]
 
 
 def batch_readings(live_dir: Path, batch_id: str) -> pd.DataFrame:
@@ -64,6 +66,8 @@ def main():
                    help="registered model name (default: MODEL_NAME, else %(default)s)")
     p.add_argument("--model-version", default=scoring.MODEL_VERSION,
                    help="registered version to use, e.g. 3 (default: MODEL_VERSION, else the latest)")
+    p.add_argument("--include-finished", action="store_true",
+                   help="also score finished batches for any run days they're missing (one-off catch-up)")
     args = p.parse_args()
 
     live_dir = Path(args.live_dir)
@@ -80,7 +84,7 @@ def main():
 
     scored_at = datetime.now(PLANT_TZ).strftime("%Y-%m-%d %H:%M")
     new_rows, skipped = [], 0
-    for _, rec in running_batches(live_dir).iterrows():
+    for _, rec in batches_to_score(live_dir, args.include_finished).iterrows():
         batch_id = rec["batch_id"]
         readings = batch_readings(live_dir, batch_id)
         if readings.empty:
